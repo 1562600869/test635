@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>音频可视化</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+            color: #fff;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 900px;
+        }
+
+        h1 {
+            text-align: center;
+            margin-bottom: 30px;
+            font-size: 2.5rem;
+            background: linear-gradient(90deg, #00d4ff, #7c3aed, #f472b6);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .controls {
+            display: flex;
+            justify-content: center;
+            gap: 15px;
+            margin-bottom: 25px;
+            flex-wrap: wrap;
+        }
+
+        .btn {
+            padding: 12px 28px;
+            font-size: 1rem;
+            border: none;
+            border-radius: 25px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .btn-start {
+            background: linear-gradient(135deg, #00d4ff, #0099cc);
+            color: #fff;
+            box-shadow: 0 4px 15px rgba(0, 212, 255, 0.4);
+        }
+
+        .btn-start:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 20px rgba(0, 212, 255, 0.6);
+        }
+
+        .btn-start:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .btn-mode {
+            background: rgba(255, 255, 255, 0.1);
+            color: #fff;
+            border: 2px solid rgba(255, 255, 255, 0.2);
+        }
+
+        .btn-mode.active {
+            background: linear-gradient(135deg, #7c3aed, #5b21b6);
+            border-color: transparent;
+            box-shadow: 0 4px 15px rgba(124, 58, 237, 0.4);
+        }
+
+        .btn-mode:hover {
+            border-color: rgba(255, 255, 255, 0.4);
+        }
+
+        .canvas-wrapper {
+            background: rgba(0, 0, 0, 0.3);
+            border-radius: 16px;
+            padding: 20px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        canvas {
+            width: 100%;
+            height: 400px;
+            border-radius: 8px;
+            background: rgba(0, 0, 0, 0.5);
+            display: block;
+        }
+
+        .status {
+            text-align: center;
+            margin-top: 20px;
+            font-size: 0.95rem;
+            color: rgba(255, 255, 255, 0.7);
+        }
+
+        .status span {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            margin-right: 8px;
+            background: #666;
+        }
+
+        .status.listening span {
+            background: #22c55e;
+            animation: pulse 1.5s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.5; transform: scale(1.2); }
+        }
+
+        .info {
+            text-align: center;
+            margin-top: 15px;
+            font-size: 0.85rem;
+            color: rgba(255, 255, 255, 0.5);
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎵 音频可视化</h1>
+        
+        <div class="controls">
+            <button id="startBtn" class="btn btn-start">开始录音</button>
+            <button id="waveformBtn" class="btn btn-mode active">波形图</button>
+            <button id="spectrumBtn" class="btn btn-mode">频谱图</button>
+        </div>
+
+        <div class="canvas-wrapper">
+            <canvas id="visualizer"></canvas>
+        </div>
+
+        <div id="status" class="status">
+            <span></span>
+            等待开始...
+        </div>
+
+        <div class="info">
+            点击「开始录音」并允许麦克风权限，即可看到音频可视化效果
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('visualizer');
+        const ctx = canvas.getContext('2d');
+        const startBtn = document.getElementById('startBtn');
+        const waveformBtn = document.getElementById('waveformBtn');
+        const spectrumBtn = document.getElementById('spectrumBtn');
+        const statusEl = document.getElementById('status');
+
+        let audioContext;
+        let analyser;
+        let dataArray;
+        let animationId;
+        let mode = 'waveform';
+        let isListening = false;
+
+        function resizeCanvas() {
+            const rect = canvas.getBoundingClientRect();
+            canvas.width = rect.width * window.devicePixelRatio;
+            canvas.height = rect.height * window.devicePixelRatio;
+            ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+        }
+
+        resizeCanvas();
+        window.addEventListener('resize', resizeCanvas);
+
+        function updateStatus(text, listening = false) {
+            statusEl.innerHTML = `<span></span>${text}`;
+            statusEl.className = 'status' + (listening ? ' listening' : '');
+        }
+
+        async function startAudio() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                const source = audioContext.createMediaStreamSource(stream);
+                analyser = audioContext.createAnalyser();
+                
+                analyser.fftSize = 2048;
+                analyser.smoothingTimeConstant = 0.8;
+                
+                source.connect(analyser);
+                
+                const bufferLength = analyser.frequencyBinCount;
+                dataArray = new Uint8Array(bufferLength);
+                
+                isListening = true;
+                startBtn.textContent = '停止录音';
+                updateStatus('正在聆听...', true);
+                draw();
+            } catch (err) {
+                console.error('Error accessing microphone:', err);
+                updateStatus('无法访问麦克风，请检查权限设置');
+            }
+        }
+
+        function stopAudio() {
+            if (audioContext) {
+                audioContext.close();
+                audioContext = null;
+            }
+            if (animationId) {
+                cancelAnimationFrame(animationId);
+                animationId = null;
+            }
+            isListening = false;
+            startBtn.textContent = '开始录音';
+            updateStatus('已停止');
+            drawIdle();
+        }
+
+        function drawWaveform() {
+            const width = canvas.width / window.devicePixelRatio;
+            const height = canvas.height / window.devicePixelRatio;
+            
+            analyser.getByteTimeDomainData(dataArray);
+            
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.2)';
+            ctx.fillRect(0, 0, width, height);
+            
+            const gradient = ctx.createLinearGradient(0, 0, width, 0);
+            gradient.addColorStop(0, '#00d4ff');
+            gradient.addColorStop(0.5, '#7c3aed');
+            gradient.addColorStop(1, '#f472b6');
+            
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = gradient;
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = '#00d4ff';
+            
+            ctx.beginPath();
+            
+            const sliceWidth = width / dataArray.length;
+            let x = 0;
+            
+            for (let i = 0; i < dataArray.length; i++) {
+                const v = dataArray[i] / 128.0;
+                const y = (v * height) / 2;
+                
+                if (i === 0) {
+                    ctx.moveTo(x, y);
+                } else {
+                    ctx.lineTo(x, y);
+                }
+                
+                x += sliceWidth;
+            }
+            
+            ctx.lineTo(width, height / 2);
+            ctx.stroke();
+            
+            ctx.shadowBlur = 0;
+        }
+
+        function drawSpectrum() {
+            const width = canvas.width / window.devicePixelRatio;
+            const height = canvas.height / window.devicePixelRatio;
+            
+            analyser.getByteFrequencyData(dataArray);
+            
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.2)';
+            ctx.fillRect(0, 0, width, height);
+            
+            const barCount = 64;
+            const barWidth = (width / barCount) - 2;
+            const step = Math.floor(dataArray.length / barCount);
+            
+            for (let i = 0; i < barCount; i++) {
+                const value = dataArray[i * step];
+                const barHeight = (value / 255) * height * 0.9;
+                const x = i * (barWidth + 2) + 1;
+                const y = height - barHeight;
+                
+                const hue = (i / barCount) * 220;
+                const gradient = ctx.createLinearGradient(x, height, x, y);
+                gradient.addColorStop(0, `hsl(${hue}, 100%, 50%)`);
+                gradient.addColorStop(1, `hsl(${hue}, 100%, 70%)`);
+                
+                ctx.fillStyle = gradient;
+                ctx.shadowBlur = 8;
+                ctx.shadowColor = `hsl(${hue}, 100%, 50%)`;
+                
+                const radius = barWidth / 2;
+                ctx.beginPath();
+                ctx.roundRect(x, y, barWidth, barHeight, [radius, radius, 0, 0]);
+                ctx.fill();
+            }
+            
+            ctx.shadowBlur = 0;
+        }
+
+        function draw() {
+            if (!isListening) return;
+            
+            if (mode === 'waveform') {
+                drawWaveform();
+            } else {
+                drawSpectrum();
+            }
+            
+            animationId = requestAnimationFrame(draw);
+        }
+
+        function drawIdle() {
+            const width = canvas.width / window.devicePixelRatio;
+            const height = canvas.height / window.devicePixelRatio;
+            
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+            ctx.fillRect(0, 0, width, height);
+            
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+            ctx.font = '18px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('点击「开始录音」按钮开始', width / 2, height / 2);
+        }
+
+        drawIdle();
+
+        startBtn.addEventListener('click', () => {
+            if (isListening) {
+                stopAudio();
+            } else {
+                startAudio();
+            }
+        });
+
+        waveformBtn.addEventListener('click', () => {
+            mode = 'waveform';
+            waveformBtn.classList.add('active');
+            spectrumBtn.classList.remove('active');
+        });
+
+        spectrumBtn.addEventListener('click', () => {
+            mode = 'spectrum';
+            spectrumBtn.classList.add('active');
+            waveformBtn.classList.remove('active');
+        });
+    </script>
+</body>
+</html>
